@@ -1,0 +1,1186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mangalore Health Portal</title>
+    
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+    <!-- Firebase (Compat CDN: app + firestore + auth) -->
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-fade-in { animation: fadeIn 0.4s ease-out forwards; }
+        input[type="date"]::-webkit-calendar-picker-indicator { cursor: pointer; }
+        /* Custom Scrollbar */
+        .scroller::-webkit-scrollbar { width: 6px; }
+        .scroller::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 4px; }
+    </style>
+</head>
+<body class="bg-indigo-50 min-h-screen text-slate-800 relative">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, createContext, useContext } = React;
+
+        // ==========================================
+        // 1. FIREBASE CONFIG & INITIALIZATION
+        // ==========================================
+
+        // ---- YOUR FIREBASE CONFIG ----
+        const firebaseConfig = {
+          apiKey: "AIzaSyBM9kv-3w5DD64NKf3zL9O_jJglpXEpP1Y",
+          authDomain: "mangalore-health-portal.firebaseapp.com",
+          projectId: "mangalore-health-portal",
+          storageBucket: "mangalore-health-portal.firebasestorage.app",
+          messagingSenderId: "690492720910",
+          appId: "1:690492720910:web:122fce1be208995680795f",
+          measurementId: "G-25KQE7P0ZQ"
+        };
+
+        // Initialize Firebase (Compat)
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+        const db = firebase.firestore();
+        const auth = firebase.auth();
+
+        // In-memory cache so the rest of the app can stay mostly synchronous
+        const CACHE = {
+            users: [],
+            hospitals: [],
+            slots: [],
+            appointments: [],
+            medicines: [],
+            selections: [],
+            orders: []
+        };
+
+        const ADMIN_CREDS = { email: 'admin@123', pass: 'admin0123' };
+        
+        const PHARMACY_REPS = [
+            { id: 'rep1', name: 'Mohan Pharmacy', email: 'rep@123', pass: 'rep0123' },
+            { id: 'rep2', name: 'Kudla Pharmacy', email: 'kudla@123', pass: 'kudla0123' },
+            { id: 'rep3', name: 'Padma Pharmacy', email: 'padma@123', pass: 'padma0123' }
+        ];
+
+        const LAB_TESTS = [
+            { id: 'l1', name: 'Complete Blood Count (CBC)', price: 400 },
+            { id: 'l2', name: 'Thyroid Profile', price: 800 },
+            { id: 'l3', name: 'Blood Sugar (Fasting)', price: 150 },
+            { id: 'l4', name: 'Lipid Profile', price: 600 },
+            { id: 'l5', name: 'Urine Analysis', price: 200 },
+            { id: 'l6', name: 'X-Ray Chest', price: 500 }
+        ];
+
+        const GENERATE_MEDICINES = () => {
+            const types = ['Tablet', 'Syrup', 'Injection', 'Capsule', 'Cream'];
+            const names = ['Paracetamol', 'Amoxicillin', 'Ibuprofen', 'Cetirizine', 'Metformin', 'Aspirin', 'Omeprazole', 'Pantoprazole', 'Azithromycin', 'Ciprofloxacin'];
+            const list = [];
+            for(let i=0; i<50; i++) {
+                list.push({
+                    id: `med-${i}`,
+                    name: `${names[i % 10]} ${Math.floor(Math.random() * 500) + 10}mg`,
+                    type: types[i % 5],
+                    price: Math.floor(Math.random() * 200) + 10
+                });
+            }
+            return list;
+        };
+
+        const DEFAULT_HOSPITALS = [
+            { 
+                id: 'h1', name: 'KMC Hospital', location: 'Mangalore', state: 'Karnataka', email: 'kmc@gmail.com', password: 'kmc123', 
+                doctors: [
+                    {id: 'd1', name: 'Dr. Adarsh', specialization: 'Cardiology', docEmail: 'adarsh@123', docPass: 'adarsh0123'}
+                ] 
+            },
+            { id: 'h2', name: 'Father Muller', location: 'Mangalore', state: 'Karnataka', email: 'fathermuller@gmail.com', password: 'fathermuller123', doctors: [] },
+        ];
+
+        // ---- INITIAL LOAD FROM FIRESTORE ----
+        async function loadCollection(name) {
+            const snap = await db.collection(name).get();
+            return snap.docs.map(d => d.data());
+        }
+
+        async function initData() {
+            // HOSPITALS
+            let hospitals = await loadCollection('hospitals');
+            if (hospitals.length === 0) {
+                // Seed default hospitals into Firestore
+                for (const h of DEFAULT_HOSPITALS) {
+                    await db.collection('hospitals').doc(h.id).set(h);
+                }
+                hospitals = DEFAULT_HOSPITALS;
+            }
+            CACHE.hospitals = hospitals;
+
+            // MEDICINES
+            let medicines = await loadCollection('medicines');
+            if (medicines.length === 0) {
+                medicines = GENERATE_MEDICINES();
+                for (const m of medicines) {
+                    await db.collection('medicines').doc(m.id).set(m);
+                }
+            }
+            CACHE.medicines = medicines;
+
+            // USERS
+            CACHE.users = await loadCollection('users');
+
+            // SLOTS
+            CACHE.slots = await loadCollection('slots');
+
+            // APPOINTMENTS
+            CACHE.appointments = await loadCollection('appointments');
+
+            // HOSPITAL SELECTIONS (pharmacy inventory)
+            CACHE.selections = await loadCollection('selections');
+
+            // ORDERS
+            CACHE.orders = await loadCollection('orders');
+        }
+
+        // ---- DB API USING FIRESTORE + IN-MEMORY CACHE ----
+        const DB = {
+            // USERS (patients)
+            getUsers: () => CACHE.users,
+            addUser: (user) => {
+                const withId = user.id ? user : { ...user, id: `u-${Date.now()}` };
+                CACHE.users.push(withId);
+                db.collection('users').doc(withId.id).set(withId).catch(console.error);
+                return withId;
+            },
+
+            // HOSPITALS
+            getHospitals: () => CACHE.hospitals,
+            setHospitals: (data) => {
+                CACHE.hospitals = data;
+                data.forEach(h => {
+                    db.collection('hospitals').doc(h.id).set(h).catch(console.error);
+                });
+            },
+
+            // SLOTS
+            getSlots: () => CACHE.slots,
+            setSlots: (data) => {
+                CACHE.slots = data;
+                data.forEach(s => {
+                    db.collection('slots').doc(s.id).set(s).catch(console.error);
+                });
+            },
+
+            // APPOINTMENTS
+            getAppointments: () => CACHE.appointments,
+            addAppointment: (appt) => {
+                CACHE.appointments.push(appt);
+                db.collection('appointments').doc(appt.id).set(appt).catch(console.error);
+            },
+
+            // MEDICINES
+            getMedicines: () => CACHE.medicines,
+            setMedicines: (data) => {
+                CACHE.medicines = data;
+                data.forEach(m => {
+                    db.collection('medicines').doc(m.id).set(m).catch(console.error);
+                });
+            },
+
+            // HOSPITAL -> SELECTED MEDICINES
+            getHospitalSelections: () => CACHE.selections,
+            setHospitalSelections: (data) => {
+                CACHE.selections = data;
+                data.forEach(sel => {
+                    db.collection('selections').doc(sel.hospitalId).set(sel).catch(console.error);
+                });
+            },
+
+            // ORDERS
+            getOrders: () => CACHE.orders,
+            addOrder: (order) => {
+                CACHE.orders.push(order);
+                db.collection('orders').doc(order.id).set(order).catch(console.error);
+            },
+            updateOrder: (id, status) => {
+                const idx = CACHE.orders.findIndex(o => o.id === id);
+                if (idx !== -1) {
+                    CACHE.orders[idx].status = status;
+                    db.collection('orders').doc(id).update({ status }).catch(console.error);
+                }
+            }
+        };
+
+        // ==========================================
+        // 2. UI COMPONENTS
+        // ==========================================
+
+        const Button = ({ children, variant = 'primary', className = '', ...props }) => {
+            const variants = {
+                primary: "bg-indigo-600 text-white hover:bg-indigo-700 shadow-md shadow-indigo-200",
+                secondary: "bg-white text-slate-700 border border-slate-300 hover:bg-slate-50",
+                danger: "bg-red-500 text-white hover:bg-red-600",
+                ghost: "bg-transparent hover:bg-slate-100 text-slate-600"
+            };
+            return (
+                <button className={`px-4 py-2 rounded-lg font-medium transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 ${variants[variant]} ${className}`} {...props}>
+                    {children}
+                </button>
+            );
+        };
+
+        const Input = ({ label, ...props }) => (
+            <div className="space-y-1 w-full">
+                {label && <label className="text-sm font-semibold text-slate-700">{label}</label>}
+                <input className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none" {...props} />
+            </div>
+        );
+
+        const PasswordInput = ({ label, ...props }) => {
+            const [show, setShow] = useState(false);
+            return (
+                <div className="space-y-1 w-full relative">
+                    {label && <label className="text-sm font-semibold text-slate-700">{label}</label>}
+                    <div className="relative">
+                        <input 
+                            type={show ? "text" : "password"} 
+                            className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none pr-10" 
+                            {...props} 
+                        />
+                        <button type="button" onClick={() => setShow(!show)} className="absolute right-3 top-2.5 text-slate-400 hover:text-indigo-600">
+                            <Icon name={show ? "eye-off" : "eye"} className="w-5 h-5" />
+                        </button>
+                    </div>
+                </div>
+            );
+        };
+
+        const Icon = ({ name, className }) => <i data-lucide={name} className={className}></i>;
+
+        const groupBy = (array, key) => {
+            return array.reduce((result, currentValue) => {
+                (result[currentValue[key]] = result[currentValue[key]] || []).push(currentValue);
+                return result;
+            }, {});
+        };
+
+        const ToastContext = createContext();
+        const ToastProvider = ({ children }) => {
+            const [toasts, setToasts] = useState([]);
+            const add = (msg, type) => {
+                const id = Date.now();
+                setToasts(p => [...p, { id, msg, type }]);
+                setTimeout(() => setToasts(p => p.filter(t => t.id !== id)), 4000);
+            };
+            return (
+                <ToastContext.Provider value={{ success: m => add(m, 'success'), error: m => add(m, 'error'), info: m => add(m, 'info') }}>
+                    {children}
+                    <div className="fixed top-4 right-4 z-50 flex flex-col gap-2 pointer-events-none">
+                        {toasts.map(t => (
+                            <div key={t.id} className={`pointer-events-auto px-4 py-3 rounded-lg shadow-xl text-white animate-fade-in ${t.type === 'error' ? 'bg-red-500' : t.type === 'success' ? 'bg-emerald-500' : 'bg-blue-500'}`}>
+                                {t.msg}
+                            </div>
+                        ))}
+                    </div>
+                </ToastContext.Provider>
+            );
+        };
+        const useToast = () => useContext(ToastContext);
+
+        // ==========================================
+        // 3. AUTH LOGIC
+        // ==========================================
+
+        const AuthContext = createContext();
+        const AuthProvider = ({ children }) => {
+            const [user, setUser] = useState(null);
+            const [authView, setAuthView] = useState('landing');
+            const [initialized, setInitialized] = useState(false);
+            const toast = useToast();
+
+            // Load all data from Firestore once before showing the app
+            useEffect(() => {
+                (async () => {
+                    try {
+                        await initData();
+                    } catch (e) {
+                        console.error("Error initializing Firestore data:", e);
+                    } finally {
+                        setInitialized(true);
+                    }
+                })();
+            }, []);
+
+            const signIn = async (email, password) => {
+                if (email === ADMIN_CREDS.email && password === ADMIN_CREDS.pass) {
+                    setUser({ name: 'Super Admin', email, role: 'admin' }); setAuthView('dashboard'); return;
+                }
+                const foundRep = PHARMACY_REPS.find(r => r.email === email && r.pass === password);
+                if (foundRep) {
+                    setUser({ name: foundRep.name, email: foundRep.email, role: 'rep' }); setAuthView('dashboard'); return;
+                }
+                const hospitals = DB.getHospitals();
+                const foundHosp = hospitals.find(h => h.email === email && h.password === password);
+                if(foundHosp) {
+                    setUser({ ...foundHosp, role: 'hospital_admin' }); setAuthView('dashboard'); return;
+                }
+                for (const hosp of hospitals) {
+                    const foundDoc = (hosp.doctors || []).find(d => d.docEmail === email && d.docPass === password);
+                    if (foundDoc) {
+                        setUser({ ...foundDoc, role: 'doctor', hospitalId: hosp.id, hospitalName: hosp.name });
+                        setAuthView('dashboard');
+                        toast.success(`Welcome Dr. ${foundDoc.name}`);
+                        return;
+                    }
+                }
+                const dbUsers = DB.getUsers();
+                const found = dbUsers.find(u => u.email === email && u.password === password);
+                if (found) {
+                    setUser({ ...found, role: 'user' }); setAuthView('dashboard');
+                } else {
+                    toast.error('Invalid Credentials');
+                }
+            };
+
+            const signUp = (userData) => {
+                if(DB.getUsers().find(u => u.email === userData.email)) {
+                    toast.error('User already exists'); return;
+                }
+                const newUser = DB.addUser({ ...userData, id: Date.now().toString() });
+                setUser({ ...newUser, role: 'user' });
+                setAuthView('dashboard');
+                toast.success('Account Created');
+            };
+
+            const signOut = () => { setUser(null); setAuthView('landing'); };
+            const navigateTo = (view) => setAuthView(view);
+
+            if (!initialized) {
+                return (
+                    <div className="min-h-screen flex items-center justify-center">
+                        <div className="text-center text-slate-600">
+                            <div className="mb-4 animate-spin h-8 w-8 border-4 border-indigo-500 border-t-transparent rounded-full mx-auto"></div>
+                            <p>Loading data from cloud...</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <AuthContext.Provider value={{ user, signIn, signUp, signOut, authView, navigateTo }}>
+                    {children}
+                </AuthContext.Provider>
+            );
+        };
+
+        // ==========================================
+        // 4. NAVIGATION & LANDING
+        // ==========================================
+
+        const Navbar = () => {
+            const { user, signOut, navigateTo } = useContext(AuthContext);
+            const [isMenuOpen, setIsMenuOpen] = useState(false);
+
+            return (
+                <nav className="bg-white shadow-sm fixed w-full top-0 z-40">
+                    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                        <div className="flex justify-between h-16">
+                            <div className="flex items-center cursor-pointer" onClick={() => navigateTo('landing')}>
+                                <Icon name="activity" className="h-8 w-8 text-indigo-600" />
+                                <span className="ml-2 text-xl font-bold text-slate-800">Mangalore Health</span>
+                            </div>
+                            <div className="flex items-center">
+                                <button onClick={() => setIsMenuOpen(!isMenuOpen)} className="p-2 rounded-md text-slate-600 hover:bg-slate-100">
+                                    <Icon name="menu" className="h-6 w-6" />
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    {isMenuOpen && (
+                        <div className="absolute top-16 right-4 w-64 bg-white rounded-xl shadow-xl py-2 border animate-fade-in z-50">
+                            {user ? (
+                                <>
+                                    <div className="px-4 py-3 text-sm text-slate-500 border-b mb-2 bg-slate-50">
+                                        <div className="font-bold text-slate-800">{user.name}</div>
+                                        <div className="text-xs text-slate-400 break-words">{user.email || user.docEmail}</div>
+                                        <div className="text-xs font-bold text-indigo-500 mt-1 uppercase">{user.role.replace('_', ' ')}</div>
+                                    </div>
+                                    <button onClick={() => { signOut(); setIsMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2">
+                                        <Icon name="log-out" className="w-4 h-4"/> Logout
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    <button onClick={() => { navigateTo('login'); setIsMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2">
+                                        <Icon name="log-in" className="w-4 h-4"/> Sign In
+                                    </button>
+                                    <button onClick={() => { navigateTo('signup'); setIsMenuOpen(false); }} className="w-full text-left px-4 py-2 text-sm text-indigo-600 font-bold hover:bg-indigo-50 flex items-center gap-2">
+                                        <Icon name="user-plus" className="w-4 h-4"/> Sign Up
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    )}
+                </nav>
+            );
+        };
+
+        const LandingPage = () => {
+            return (
+                <div className="min-h-screen pt-16 flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-indigo-50 to-white">
+                    <div className="animate-fade-in max-w-2xl">
+                        <div className="w-20 h-20 bg-indigo-100 rounded-full flex items-center justify-center mx-auto mb-8 text-indigo-600">
+                            <Icon name="heart-pulse" className="w-10 h-10" />
+                        </div>
+                        <h1 className="text-4xl md:text-5xl font-bold text-indigo-900 mb-6">Mangalore Health Portal</h1>
+                        <p className="text-lg text-slate-600 mb-8 leading-relaxed">
+                            A complete healthcare ecosystem for Mangalore. 
+                            Book appointments, video consultations, and order medicines.
+                        </p>
+                    </div>
+                </div>
+            );
+        };
+
+        const AuthScreen = ({ mode }) => {
+            const { signIn, signUp } = useContext(AuthContext);
+            const [formData, setFormData] = useState({ email: '', password: '', name: '', phone: '', gender: 'Male' });
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                if (mode === 'login') signIn(formData.email, formData.password);
+                else signUp(formData);
+            };
+
+            return (
+                <div className="min-h-screen pt-20 flex items-center justify-center p-4">
+                    <div className="w-full max-w-md bg-white p-8 rounded-2xl shadow-xl animate-fade-in">
+                        <div className="text-center mb-8">
+                            <h1 className="text-2xl font-bold text-indigo-900">{mode === 'login' ? 'Welcome Back' : 'Create Account'}</h1>
+                            <p className="text-slate-500">Enter Credentials</p>
+                        </div>
+                        <form onSubmit={handleSubmit} className="space-y-4">
+                            {mode === 'signup' && (
+                                <>
+                                    <Input label="Full Name" required onChange={e => setFormData({...formData, name: e.target.value})} />
+                                    <Input label="Phone" required onChange={e => setFormData({...formData, phone: e.target.value})} />
+                                </>
+                            )}
+                            <Input label={mode === 'login' ? "Email / Doctor ID" : "Email"} type="text" required onChange={e => setFormData({...formData, email: e.target.value})} />
+                            <PasswordInput label="Password" required onChange={e => setFormData({...formData, password: e.target.value})} />
+                            <Button type="submit" className="w-full mt-4">{mode === 'login' ? 'Sign In' : 'Sign Up'}</Button>
+                        </form>
+                    </div>
+                </div>
+            );
+        };
+
+        // ==========================================
+        // 5. SUPER ADMIN DASHBOARD
+        // ==========================================
+        const SuperAdminDashboard = () => {
+            const { signOut } = useContext(AuthContext);
+            const [tab, setTab] = useState('appointments');
+            const [hospitals, setHospitals] = useState(DB.getHospitals());
+
+            const addHospital = (e) => {
+                e.preventDefault();
+                const name = e.target.name.value;
+                const email = name.toLowerCase().replace(/\s/g, '') + '@gmail.com';
+                const password = name.toLowerCase().replace(/\s/g, '') + '123';
+                const newH = { 
+                    id: 'h'+Date.now(), name, location: 'Mangalore', state: 'Karnataka', 
+                    email, password, doctors: [] 
+                };
+                const updated = [...hospitals, newH];
+                setHospitals(updated);
+                DB.setHospitals(updated);
+                alert(`Hospital Added!\nLogin Email: ${email}\nPassword: ${password}`);
+                e.target.reset();
+            };
+
+            return (
+                <div className="pt-20 p-8 max-w-6xl mx-auto">
+                    <h1 className="text-2xl font-bold mb-6">Super Admin</h1>
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                        <div className="md:col-span-1 space-y-2">
+                            <Button onClick={() => setTab('appointments')} variant={tab === 'appointments' ? 'primary' : 'secondary'} className="w-full justify-start">Appointments</Button>
+                            <Button onClick={() => setTab('hospitals')} variant={tab === 'hospitals' ? 'primary' : 'secondary'} className="w-full justify-start">Manage Hospitals</Button>
+                        </div>
+                        <div className="md:col-span-3">
+                            {tab === 'appointments' && (
+                                <div className="bg-white rounded-xl shadow p-6">
+                                    <h2 className="font-bold mb-4">System Appointments</h2>
+                                    {DB.getAppointments().map(apt => (
+                                        <div key={apt.id} className="border-b py-2 text-sm grid grid-cols-4 gap-2">
+                                            <span>{apt.userEmail}</span><span>{apt.hospitalName}</span><span>{apt.date}</span><span>{apt.status}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            {tab === 'hospitals' && (
+                                <div className="space-y-6">
+                                    <div className="bg-white p-6 rounded-xl shadow">
+                                        <form onSubmit={addHospital} className="flex gap-4 items-end">
+                                            <Input name="name" label="Add New Hospital" required />
+                                            <Button type="submit">Add</Button>
+                                        </form>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        {hospitals.map(h => (
+                                            <div key={h.id} className="bg-white p-4 rounded-xl shadow">
+                                                <div className="font-bold">{h.name}</div>
+                                                <div className="text-xs text-slate-500">{h.email}</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ==========================================
+        // 6. HOSPITAL ADMIN DASHBOARD
+        // ==========================================
+        const HospitalAdminDashboard = () => {
+            const { user } = useContext(AuthContext);
+            const toast = useToast();
+            const [tab, setTab] = useState('appointments');
+            const [hospitals, setHospitals] = useState(DB.getHospitals());
+            
+            const [scheduleConfig, setScheduleConfig] = useState({ date: '', startHour: 9, endHour: 17, type: 'visit' });
+            
+            // Pharmacy State
+            const [allMedicines, setAllMedicines] = useState(DB.getMedicines()); // Ensure reactivity
+            const [selections, setSelections] = useState(DB.getHospitalSelections().find(s => s.hospitalId === (user?.id))?.medIds || []);
+            const [orderModal, setOrderModal] = useState(null);
+            const [orderQty, setOrderQty] = useState(10);
+            const [selectedRep, setSelectedRep] = useState(PHARMACY_REPS[0].name);
+            const [openAccordion, setOpenAccordion] = useState(null);
+
+            const currentHosp = hospitals.find(h => h.id === user?.id) || { doctors: [] };
+            const myAppointments = DB.getAppointments().filter(a => a.hospitalName === user?.name);
+
+            // Group medicines by Type
+            const groupedMeds = groupBy(allMedicines, 'type');
+
+            const addDoctor = (e) => {
+                e.preventDefault();
+                const name = e.target.name.value;
+                const spec = e.target.spec.value;
+                const cleanName = name.replace(/\s/g, ''); 
+                const docEmail = `${cleanName}@123`;
+                const docPass = `${cleanName}0123`;
+                const updated = hospitals.map(h => {
+                    if(h.id === user.id) return { ...h, doctors: [...(h.doctors || []), { id: 'd'+Date.now(), name, specialization: spec, docEmail, docPass }] };
+                    return h;
+                });
+                setHospitals(updated); DB.setHospitals(updated); toast.success(`Doctor Added! ${docEmail}`); e.target.reset();
+            };
+
+            const removeDoctor = (docId) => {
+                if(!confirm("Remove doctor?")) return;
+                const updated = hospitals.map(h => {
+                    if(h.id === user.id) return { ...h, doctors: (h.doctors || []).filter(d => d.id !== docId) };
+                    return h;
+                });
+                setHospitals(updated); DB.setHospitals(updated); toast.info("Doctor removed.");
+            };
+
+            const generateSchedule = () => {
+                const { date, startHour, endHour, type } = scheduleConfig;
+                if(!date) return toast.error("Select start date");
+                const startDate = new Date(date);
+                const newSlots = [];
+                for(let i=0; i<7; i++) {
+                    const d = new Date(startDate);
+                    d.setDate(startDate.getDate() + i);
+                    if(d.getDay() === 0) continue; 
+                    const dateStr = d.toISOString().split('T')[0];
+                    for(let hour = parseInt(startHour); hour < parseInt(endHour); hour++) {
+                        [0, 30].forEach(min => {
+                            if(hour === 13 && min === 30) return;
+                            const timeStr = `${hour}:${min === 0 ? '00' : '30'}`;
+                            (currentHosp.doctors || []).forEach(doc => {
+                                newSlots.push({ id: `slot-${doc.id}-${dateStr}-${timeStr}-${type}`, doctorId: doc.id, hospitalId: user.id, date: dateStr, time: timeStr, status: 'available', type: type });
+                            });
+                        });
+                    }
+                }
+                const existing = DB.getSlots();
+                DB.setSlots([...existing, ...newSlots]);
+                toast.success(`${type.toUpperCase()} Schedule Generated!`);
+            };
+
+            const toggleMed = (medId) => {
+                let newSels;
+                if(selections.includes(medId)) newSels = selections.filter(id => id !== medId);
+                else newSels = [...selections, medId];
+                setSelections(newSels);
+            };
+            const saveMedicines = () => {
+                const allSels = DB.getHospitalSelections().filter(s => s.hospitalId !== user.id);
+                allSels.push({ hospitalId: user.id, medIds: selections });
+                DB.setHospitalSelections(allSels);
+                toast.success("Inventory Updated");
+            };
+            const placeOrder = () => {
+                if(!orderModal) return;
+                const order = { 
+                    id: 'ord-'+Date.now(), 
+                    hospitalId: user.id, 
+                    hospitalName: user.name, 
+                    medName: orderModal.name, 
+                    qty: Number(orderQty), 
+                    price: orderModal.price * Number(orderQty), 
+                    rep: selectedRep, 
+                    status: 'pending', 
+                    date: new Date().toLocaleDateString() 
+                };
+                DB.addOrder(order); 
+                toast.success(`Ordered from ${selectedRep}`); 
+                setOrderModal(null);
+            };
+            
+            const myOrders = DB.getOrders().filter(o => o.hospitalId === user.id);
+
+            return (
+                <div className="pt-20 p-6 max-w-7xl mx-auto flex flex-col md:flex-row gap-6">
+                    <div className="w-full md:w-64 bg-white rounded-xl shadow p-4 h-fit">
+                        <div className="font-bold text-lg mb-4">{user.name}</div>
+                        <nav className="space-y-2">
+                            <button onClick={() => setTab('appointments')} className={`w-full text-left px-4 py-2 rounded ${tab === 'appointments' ? 'bg-indigo-100 text-indigo-700' : 'hover:bg-slate-50'}`}>All Appointments</button>
+                            <button onClick={() => setTab('doctors')} className={`w-full text-left px-4 py-2 rounded ${tab === 'doctors' ? 'bg-indigo-100 text-indigo-700' : 'hover:bg-slate-50'}`}>Doctors</button>
+                            <button onClick={() => setTab('schedule')} className={`w-full text-left px-4 py-2 rounded ${tab === 'schedule' ? 'bg-indigo-100 text-indigo-700' : 'hover:bg-slate-50'}`}>Schedule</button>
+                            <button onClick={() => setTab('medicine')} className={`w-full text-left px-4 py-2 rounded ${tab === 'medicine' ? 'bg-indigo-100 text-indigo-700' : 'hover:bg-slate-50'}`}>Pharmacy</button>
+                            <button onClick={() => setTab('orders')} className={`w-full text-left px-4 py-2 rounded ${tab === 'orders' ? 'bg-indigo-100 text-indigo-700' : 'hover:bg-slate-50'}`}>My Orders</button>
+                        </nav>
+                    </div>
+
+                    <div className="flex-1 bg-white rounded-xl shadow p-6">
+                        {tab === 'appointments' && (
+                            <div>
+                                <h2 className="text-xl font-bold mb-4">All Appointments</h2>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-sm border">
+                                        <thead className="bg-slate-50"><tr className="border-b">
+                                            <th className="p-3">Patient</th><th className="p-3">Doctor/Test</th><th className="p-3">Date & Time</th><th className="p-3">Type</th><th className="p-3">Status</th>
+                                        </tr></thead>
+                                        <tbody>
+                                            {myAppointments.map(a => (
+                                                <tr key={a.id} className="border-b">
+                                                    <td className="p-3">{a.userEmail}</td>
+                                                    <td className="p-3">{a.doctorName || a.testName}</td>
+                                                    <td className="p-3">{a.date} {a.time}</td>
+                                                    <td className="p-3 capitalize">{a.type}</td>
+                                                    <td className="p-3"><span className="bg-green-100 text-green-800 px-2 py-1 rounded text-xs">{a.status}</span></td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        )}
+
+                        {tab === 'doctors' && (
+                            <div>
+                                <h2 className="text-xl font-bold mb-4">Manage Doctors</h2>
+                                <form onSubmit={addDoctor} className="bg-slate-50 p-4 rounded-lg mb-6 flex gap-4">
+                                    <Input name="name" placeholder="Doctor Name" required />
+                                    <Input name="spec" placeholder="Specialization" required />
+                                    <Button type="submit">Add</Button>
+                                </form>
+                                <div className="space-y-2">
+                                    {(currentHosp.doctors || []).map(d => (
+                                        <div key={d.id} className="border p-4 rounded flex justify-between items-center">
+                                            <div><div className="font-bold">{d.name}</div><div className="text-sm text-slate-500">{d.specialization}</div></div>
+                                            <div className="text-right text-xs bg-indigo-50 p-2 rounded"><div>ID: {d.docEmail}</div><div>Pass: {d.docPass}</div></div>
+                                            <Button variant="danger" onClick={() => removeDoctor(d.id)} className="px-2 py-1 text-xs">Remove</Button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        {tab === 'schedule' && (
+                             <div>
+                                <h2 className="text-xl font-bold mb-4">Generate Schedule</h2>
+                                <div className="space-y-4 max-w-lg">
+                                    <Input type="date" label="Start Date" onChange={e => setScheduleConfig({...scheduleConfig, date: e.target.value})} />
+                                    <div className="flex gap-4">
+                                        <Input type="number" label="Start Hour" value={scheduleConfig.startHour} onChange={e => setScheduleConfig({...scheduleConfig, startHour: e.target.value})} />
+                                        <Input type="number" label="End Hour" value={scheduleConfig.endHour} onChange={e => setScheduleConfig({...scheduleConfig, endHour: e.target.value})} />
+                                    </div>
+                                    <div className="flex gap-4">
+                                        <button onClick={() => setScheduleConfig({...scheduleConfig, type: 'visit'})} className={`flex-1 py-2 rounded border ${scheduleConfig.type === 'visit' ? 'bg-indigo-600 text-white' : ''}`}>In-Person</button>
+                                        <button onClick={() => setScheduleConfig({...scheduleConfig, type: 'video'})} className={`flex-1 py-2 rounded border ${scheduleConfig.type === 'video' ? 'bg-purple-600 text-white' : ''}`}>Video</button>
+                                    </div>
+                                    <Button onClick={generateSchedule} className="w-full">Generate</Button>
+                                </div>
+                            </div>
+                        )}
+
+                        {tab === 'medicine' && (
+                            <div>
+                                <div className="flex justify-between items-center mb-4"><h2 className="text-xl font-bold">Inventory</h2><Button onClick={saveMedicines}>Save Changes</Button></div>
+                                {Object.keys(groupedMeds).map(type => (
+                                    <div key={type} className="mb-4 border rounded-lg overflow-hidden">
+                                        <button onClick={() => setOpenAccordion(openAccordion === type ? null : type)} className="w-full bg-slate-50 p-3 text-left font-bold flex justify-between">
+                                            {type}s <span>{openAccordion === type ? '−' : '+'}</span>
+                                        </button>
+                                        {openAccordion === type && (
+                                            <div className="p-3 grid grid-cols-2 gap-2 bg-white">
+                                                {groupedMeds[type].map(med => (
+                                                    <div key={med.id} onClick={() => toggleMed(med.id)} className={`p-2 border rounded cursor-pointer text-sm flex justify-between ${selections.includes(med.id) ? 'bg-indigo-50 border-indigo-500' : ''}`}>
+                                                        <span>{med.name}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {tab === 'orders' && (
+                            <div>
+                                <h1 className="text-2xl font-bold mb-4">Order Medicines</h1>
+                                <div className="space-y-2 mb-8">
+                                    {Object.keys(groupedMeds).map(type => {
+                                        const items = groupedMeds[type].filter(m => selections.includes(m.id));
+                                        if (items.length === 0) return null;
+                                        return (
+                                            <div key={type} className="border rounded-lg">
+                                                <div className="bg-slate-100 p-2 font-bold text-sm">{type}s</div>
+                                                <div className="p-2">
+                                                    {items.map(med => (
+                                                        <div key={med.id} className="flex justify-between items-center py-2 border-b last:border-0">
+                                                            <div><div className="font-medium">{med.name}</div><div className="text-xs text-slate-500">₹{med.price}</div></div>
+                                                            <Button onClick={() => setOrderModal(med)} className="py-1 px-3 text-xs">Order</Button>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                                <h3 className="font-bold text-slate-500 mb-2">Order History</h3>
+                                <div className="space-y-2">
+                                    {myOrders.map(o => (
+                                        <div key={o.id} className="bg-white p-3 rounded shadow text-sm flex justify-between">
+                                            <div><span className="font-bold">{o.medName}</span> (x{o.qty})<br/><span className="text-xs text-slate-500">Rep: {o.rep}</span></div>
+                                            <span className="font-bold text-indigo-600">{o.status}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                        
+                        {orderModal && (
+                            <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+                                <div className="bg-white p-6 rounded-xl w-full max-w-sm animate-fade-in">
+                                    <h3 className="text-xl font-bold mb-4">Order {orderModal.name}</h3>
+                                    <div className="space-y-3">
+                                        <Input label="Quantity" type="number" value={orderQty} onChange={e => setOrderQty(e.target.value)} />
+                                        <div>
+                                            <label className="text-sm font-bold text-slate-700">Select Supplier</label>
+                                            <select className="w-full p-2 border rounded mt-1" value={selectedRep} onChange={(e) => setSelectedRep(e.target.value)}>
+                                                {PHARMACY_REPS.map(rep => <option key={rep.id} value={rep.name}>{rep.name}</option>)}
+                                            </select>
+                                        </div>
+                                        <div className="pt-2 flex gap-2">
+                                            <Button variant="secondary" onClick={() => setOrderModal(null)} className="flex-1">Cancel</Button>
+                                            <Button onClick={placeOrder} className="flex-1">Confirm</Button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // ==========================================
+        // 7. USER DASHBOARD (UPDATED FLOW)
+        // ==========================================
+        const UserDashboard = () => {
+            const { user } = useContext(AuthContext);
+            const toast = useToast();
+            const [view, setView] = useState('home');
+            const [step, setStep] = useState(1);
+            
+            const [bookingData, setBookingData] = useState({ 
+                hospital: null, 
+                serviceType: null, // 'doctor' or 'lab'
+                doctor: null, 
+                test: null,
+                type: 'visit', 
+                date: '', 
+                slot: null 
+            });
+            const [slots, setSlots] = useState([]); 
+
+            const MANGALORE_HOSPITALS_LIST = DB.getHospitals(); 
+
+            const handleBack = () => {
+                if (step === 1) setView('home'); 
+                else setStep(s => s - 1); 
+            };
+
+            // Jitsi Video Join Logic
+            const joinVideo = (apptId) => {
+                const roomName = `MangaloreHealth_${apptId}`;
+                const videoUrl = `https://meet.jit.si/${roomName}`;
+                window.open(videoUrl, '_blank');
+            };
+
+            const fetchSlots = (docId, dateStr, type) => {
+                const allSlots = DB.getSlots();
+                if (bookingData.serviceType === 'lab') {
+                    // Fake lab slots for demo
+                    setSlots([{id:'l1', time:'09:00'}, {id:'l2', time:'10:00'}, {id:'l3', time:'11:00'}]);
+                } else {
+                    const relevant = allSlots.filter(s => s.doctorId === docId && s.date === dateStr && s.status === 'available' && (s.type === type || (!s.type && type === 'visit')));
+                    setSlots(relevant);
+                }
+            };
+
+            const handleBooking = () => {
+                if(!bookingData.slot) return toast.error("Select a time slot");
+                const newAppt = {
+                    id: 'appt-' + Date.now(), userId: user.id, userEmail: user.email,
+                    hospitalName: bookingData.hospital.name, 
+                    doctorName: bookingData.serviceType === 'doctor' ? bookingData.doctor.name : null,
+                    testName: bookingData.serviceType === 'lab' ? bookingData.test.name : null,
+                    date: bookingData.date, time: bookingData.slot.time || bookingData.slot, 
+                    slotId: bookingData.slot.id,
+                    type: bookingData.serviceType === 'lab' ? 'Lab Test' : bookingData.type, 
+                    status: 'scheduled'
+                };
+                DB.addAppointment(newAppt);
+                
+                if (bookingData.serviceType === 'doctor') {
+                    const allSlots = DB.getSlots();
+                    const idx = allSlots.findIndex(s => s.id === bookingData.slot.id);
+                    if(idx !== -1) { allSlots[idx].status = 'booked'; DB.setSlots(allSlots); }
+                }
+                
+                toast.success("Appointment Confirmed!");
+                setView('home'); setStep(1); 
+                setBookingData({ hospital: null, serviceType: null, doctor: null, test: null, type: 'visit', date: '', slot: null });
+            };
+
+            const myAppointments = DB.getAppointments().filter(a => a.userId === user.id);
+
+            if(view === 'booking') {
+                return (
+                    <div className="pt-20 max-w-3xl mx-auto p-4">
+                        <Button variant="ghost" onClick={handleBack} className="mb-4 pl-0"><Icon name="arrow-left"/> Back</Button>
+                        
+                        {/* Step 1: Select Hospital */}
+                        {step === 1 && (
+                            <div className="space-y-4 animate-fade-in">
+                                <h2 className="text-xl font-bold">Select Hospital</h2>
+                                {MANGALORE_HOSPITALS_LIST.map(h => (
+                                    <div key={h.id} onClick={() => { setBookingData({...bookingData, hospital: h}); setStep(2); }} className="bg-white p-6 rounded-xl shadow cursor-pointer hover:border-indigo-500 border-2 border-transparent transition-all">
+                                        <h3 className="font-bold text-lg">{h.name}</h3><p className="text-slate-500">{h.location}</p>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        {/* Step 2: Choose Service (Doctor vs Lab) */}
+                        {step === 2 && (
+                            <div className="space-y-4 animate-fade-in">
+                                <h2 className="text-xl font-bold">Select Service at {bookingData.hospital.name}</h2>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div onClick={() => { setBookingData({...bookingData, serviceType: 'doctor'}); setStep(3); }} className="bg-white p-8 rounded-xl shadow cursor-pointer hover:bg-blue-50 border-2 border-transparent hover:border-blue-500 text-center">
+                                        <Icon name="stethoscope" className="w-12 h-12 mx-auto text-blue-500 mb-2"/>
+                                        <h3 className="font-bold">Doctors</h3>
+                                    </div>
+                                    <div onClick={() => { setBookingData({...bookingData, serviceType: 'lab'}); setStep(3); }} className="bg-white p-8 rounded-xl shadow cursor-pointer hover:bg-teal-50 border-2 border-transparent hover:border-teal-500 text-center">
+                                        <Icon name="flask-conical" className="w-12 h-12 mx-auto text-teal-500 mb-2"/>
+                                        <h3 className="font-bold">Lab Reports/Tests</h3>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                        
+                        {/* Step 3: Selection (Doctors OR Tests) */}
+                        {step === 3 && (
+                            <div className="space-y-4 animate-fade-in">
+                                {bookingData.serviceType === 'doctor' ? (
+                                    <>
+                                        <h2 className="text-xl font-bold">Select Doctor</h2>
+                                        {(bookingData.hospital.doctors || []).map(d => (
+                                            <div key={d.id} onClick={() => { setBookingData({...bookingData, doctor: d}); setStep(4); }} className="bg-white p-6 rounded-xl shadow cursor-pointer flex items-center gap-4">
+                                                <div className="w-12 h-12 bg-indigo-100 rounded-full flex items-center justify-center font-bold text-xl">{d.name[0]}</div>
+                                                <div><h3 className="font-bold">{d.name}</h3><p className="text-indigo-600 text-sm">{d.specialization}</p></div>
+                                            </div>
+                                        ))}
+                                    </>
+                                ) : (
+                                    <>
+                                        <h2 className="text-xl font-bold">Select Lab Test</h2>
+                                        {LAB_TESTS.map(t => (
+                                            <div key={t.id} onClick={() => { setBookingData({...bookingData, test: t}); setStep(5); }} className="bg-white p-6 rounded-xl shadow cursor-pointer flex justify-between items-center">
+                                                <span className="font-bold">{t.name}</span><span className="text-teal-600 font-bold">₹{t.price}</span>
+                                            </div>
+                                        ))}
+                                    </>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Step 4: Consultation Type (Only for Doctor) */}
+                        {step === 4 && bookingData.serviceType === 'doctor' && (
+                            <div className="space-y-4 animate-fade-in">
+                                <h2 className="text-xl font-bold">Consultation Type</h2>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div onClick={() => { setBookingData({...bookingData, type: 'visit'}); setStep(5); }} className="bg-white p-8 rounded-xl shadow cursor-pointer hover:bg-blue-50 text-center border-2 border-transparent hover:border-blue-500">
+                                        <Icon name="user" className="w-8 h-8 mx-auto text-blue-500 mb-2"/><h3 className="font-bold">In-Person</h3>
+                                    </div>
+                                    <div onClick={() => { setBookingData({...bookingData, type: 'video'}); setStep(5); }} className="bg-white p-8 rounded-xl shadow cursor-pointer hover:bg-purple-50 text-center border-2 border-transparent hover:border-purple-500">
+                                        <Icon name="video" className="w-8 h-8 mx-auto text-purple-500 mb-2"/><h3 className="font-bold">Video</h3>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Step 5: Slots */}
+                        {step === 5 && (
+                            <div className="bg-white p-8 rounded-2xl shadow-lg animate-fade-in">
+                                <h2 className="text-xl font-bold mb-6">Select Slot</h2>
+                                <div className="mb-6"><label className="block text-sm font-bold mb-2">Date</label><input type="date" className="w-full border p-2 rounded-lg" onChange={(e) => { setBookingData({...bookingData, date: e.target.value, slot: null}); fetchSlots(bookingData.doctor?.id, e.target.value, bookingData.type); }} /></div>
+                                {bookingData.date && (
+                                    <div className="grid grid-cols-4 gap-2 mb-8">
+                                        {slots.map(s => (
+                                            <button key={s.id} onClick={() => setBookingData({...bookingData, slot: s})} className={`py-2 rounded-lg text-sm border transition-colors ${bookingData.slot?.id === s.id ? 'bg-indigo-600 text-white' : 'bg-white'}`}>
+                                                {s.time}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                                <Button onClick={handleBooking} disabled={!bookingData.slot} className="w-full py-3">Confirm</Button>
+                            </div>
+                        )}
+                    </div>
+                );
+            }
+
+            return (
+                <div className="pt-20 max-w-5xl mx-auto p-6">
+                    <header className="flex justify-between items-center mb-10 bg-white p-6 rounded-2xl shadow-sm">
+                        <div><h1 className="text-2xl font-bold">Hello, {user.name}</h1><p className="text-slate-500">Patient Dashboard</p></div>
+                        <Button onClick={() => setView('booking')}><Icon name="plus" className="w-4 h-4" /> Book Appointment</Button>
+                    </header>
+                    <h2 className="text-xl font-bold mb-4">Your Appointments</h2>
+                    <div className="grid md:grid-cols-2 gap-4">
+                        {myAppointments.map(a => (
+                            <div key={a.id} className="bg-white p-6 rounded-xl shadow border-l-4 border-indigo-500">
+                                <div className="flex justify-between items-start mb-2">
+                                    <div>
+                                        <div className="font-bold text-lg">{a.doctorName || a.testName}</div>
+                                        <div className="text-indigo-600 text-sm">{a.hospitalName}</div>
+                                    </div>
+                                    <span className="text-xs px-2 py-1 rounded font-bold bg-slate-100">{a.type}</span>
+                                </div>
+                                <div className="flex gap-4 text-sm text-slate-500 mt-4 pt-4 border-t">
+                                    <div><Icon name="calendar" className="w-4 h-4 inline mr-1"/> {a.date}</div>
+                                    <div><Icon name="clock" className="w-4 h-4 inline mr-1"/> {a.time}</div>
+                                </div>
+                                
+                                {/* JOIN BUTTON FOR PATIENT */}
+                                {a.type === 'video' && (
+                                    <Button onClick={() => joinVideo(a.id)} className="w-full mt-4 bg-purple-600 hover:bg-purple-700">
+                                        <Icon name="video" className="w-4 h-4 mr-2"/> Join Video Call
+                                    </Button>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        // ==========================================
+        // 8. DOCTOR DASHBOARD (UPDATED VIDEO BUTTON)
+        // ==========================================
+        const DoctorDashboard = () => {
+            const { user } = useContext(AuthContext);
+            const myAppts = DB.getAppointments().filter(a => a.doctorName === user.name && a.hospitalName === user.hospitalName);
+            
+            const startVideo = (apptId, patientName) => {
+                const roomName = `MangaloreHealth_${apptId}`;
+                const videoUrl = `https://meet.jit.si/${roomName}`;
+                if(confirm(`Start secure video session with ${patientName}?\n\nRoom: ${roomName}`)) {
+                    window.open(videoUrl, '_blank');
+                }
+            };
+
+            return (
+                <div className="pt-20 p-6 max-w-5xl mx-auto">
+                    <header className="flex justify-between items-center mb-8 bg-white p-6 rounded-xl shadow-sm">
+                        <div><h1 className="text-2xl font-bold">Hello, {user.name}</h1><p className="text-slate-500">Doctor Portal - {user.hospitalName}</p></div>
+                    </header>
+                    <div className="grid md:grid-cols-2 gap-4">
+                        {myAppts.length === 0 && <p className="text-slate-500">No appointments.</p>}
+                        {myAppts.map(a => (
+                            <div key={a.id} className={`bg-white p-6 rounded-xl shadow border-l-4 ${a.type === 'video' ? 'border-purple-500' : 'border-blue-500'}`}>
+                                <div className="flex justify-between items-start mb-2">
+                                    <div><div className="font-bold text-lg">{a.userEmail}</div><div className="text-slate-500 text-sm">Patient ID: {a.userId}</div></div>
+                                    <span className={`text-xs px-2 py-1 rounded font-bold ${a.type === 'video' ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'}`}>{a.type === 'video' ? 'VIDEO CALL' : 'VISIT'}</span>
+                                </div>
+                                <div className="mt-4 pt-4 border-t flex gap-6 text-sm font-medium text-slate-700">
+                                    <div><Icon name="calendar" className="w-4 h-4 inline mr-1"/> {a.date}</div>
+                                    <div><Icon name="clock" className="w-4 h-4 inline mr-1"/> {a.time}</div>
+                                </div>
+                                {/* UPDATED: FUNCTIONAL VIDEO BUTTON */}
+                                {a.type === 'video' && (
+                                    <Button onClick={() => startVideo(a.id, a.userEmail)} className="w-full mt-4 bg-purple-600 hover:bg-purple-700">
+                                        <Icon name="video" className="w-4 h-4 mr-2"/> Start Video Chat
+                                    </Button>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        // ==========================================
+        // 9. REP DASHBOARD (UPDATED - ADD/REMOVE MEDICINES)
+        // ==========================================
+        const RepDashboard = () => {
+            const { signOut, user } = useContext(AuthContext);
+            const toast = useToast();
+            const [orders, setOrders] = useState(DB.getOrders());
+            const [globalMeds, setGlobalMeds] = useState(DB.getMedicines());
+            const [newMed, setNewMed] = useState({ name: '', type: 'Tablet', price: '' });
+
+            const updateStatus = (id, status) => { DB.updateOrder(id, status); setOrders(DB.getOrders()); toast.success(`Order ${status.toUpperCase()}`); };
+            const myOrders = orders.filter(o => o.rep === user.name);
+
+            // Add Medicine Logic
+            const addMedicine = (e) => {
+                e.preventDefault();
+                // Check dupes
+                if(globalMeds.find(m => m.name.toLowerCase() === newMed.name.toLowerCase())) {
+                    return toast.error("Medicine already exists in global database.");
+                }
+                const med = { id: 'med-'+Date.now(), ...newMed, price: Number(newMed.price) };
+                const updated = [...globalMeds, med];
+                setGlobalMeds(updated);
+                DB.setMedicines(updated); // Update Global DB
+                toast.success("Medicine Added to Global Inventory");
+                setNewMed({ name: '', type: 'Tablet', price: '' });
+            };
+
+            // Remove Medicine Logic
+            const removeMedicine = (id) => {
+                if(!confirm("Delete this medicine from global list?")) return;
+                const updated = globalMeds.filter(m => m.id !== id);
+                setGlobalMeds(updated);
+                DB.setMedicines(updated);
+            };
+
+            return (
+                <div className="pt-20 p-6 bg-emerald-50 min-h-screen">
+                    <header className="flex justify-between items-center mb-8 bg-white p-4 rounded-xl shadow">
+                        <div><h1 className="text-xl font-bold text-emerald-800">{user.name}</h1><p className="text-emerald-600 text-sm">Portal</p></div>
+                        <Button variant="danger" onClick={signOut}>Sign Out</Button>
+                    </header>
+
+                    <div className="grid md:grid-cols-2 gap-8 max-w-6xl mx-auto">
+                        {/* LEFT: ORDERS */}
+                        <div>
+                            <h2 className="text-xl font-bold mb-4">Incoming Orders</h2>
+                            {myOrders.length === 0 && <p className="text-slate-500">No orders.</p>}
+                            {myOrders.map(o => (
+                                <div key={o.id} className="bg-white p-4 rounded shadow mb-2 flex justify-between items-center">
+                                    <div><div className="font-bold">{o.hospitalName}</div><div>{o.medName} (x{o.qty})</div></div>
+                                    <div className="flex gap-2">
+                                        {o.status === 'pending' ? <><Button onClick={() => updateStatus(o.id, 'confirmed')} className="bg-emerald-600 text-xs px-2">Confirm</Button><Button onClick={() => updateStatus(o.id, 'declined')} variant="danger" className="text-xs px-2">Decline</Button></> : <span className="font-bold text-sm">{o.status}</span>}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* RIGHT: INVENTORY MANAGEMENT */}
+                        <div>
+                            <h2 className="text-xl font-bold mb-4">Manage Global Medicines</h2>
+                            <div className="bg-white p-4 rounded shadow mb-4">
+                                <h3 className="font-bold text-sm mb-2">Add New Medicine</h3>
+                                <form onSubmit={addMedicine} className="space-y-2">
+                                    <Input placeholder="Medicine Name" value={newMed.name} onChange={e => setNewMed({...newMed, name: e.target.value})} required />
+                                    <div className="flex gap-2">
+                                        <select className="border p-2 rounded flex-1" value={newMed.type} onChange={e => setNewMed({...newMed, type: e.target.value})}>
+                                            {['Tablet', 'Syrup', 'Injection', 'Capsule', 'Cream'].map(t => <option key={t} value={t}>{t}</option>)}
+                                        </select>
+                                        <Input type="number" placeholder="Price" value={newMed.price} onChange={e => setNewMed({...newMed, price: e.target.value})} required />
+                                    </div>
+                                    <Button type="submit" className="w-full">Add to Database</Button>
+                                </form>
+                            </div>
+                            <div className="bg-white p-4 rounded shadow h-64 overflow-y-auto scroller">
+                                {globalMeds.map(m => (
+                                    <div key={m.id} className="flex justify-between items-center border-b py-2 text-sm">
+                                        <span>{m.name} ({m.type})</span>
+                                        <button onClick={() => removeMedicine(m.id)} className="text-red-500 hover:text-red-700">Delete</button>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const { user, authView } = useContext(AuthContext);
+            useEffect(() => { 
+                if(window.lucide) window.lucide.createIcons(); 
+            });
+
+            if (!user) {
+                if(authView === 'login') return <><Navbar /><AuthScreen mode="login" /></>;
+                if(authView === 'signup') return <><Navbar /><AuthScreen mode="signup" /></>;
+                return <><Navbar /><LandingPage /></>;
+            }
+
+            return (
+                <>
+                    <Navbar />
+                    {user.role === 'admin' && <SuperAdminDashboard />}
+                    {user.role === 'rep' && <RepDashboard />}
+                    {user.role === 'hospital_admin' && <HospitalAdminDashboard />}
+                    {user.role === 'doctor' && <DoctorDashboard />} 
+                    {user.role === 'user' && <UserDashboard />}
+                </>
+            );
+        };
+
+        const Main = () => (
+            <ToastProvider><AuthProvider><App /></AuthProvider></ToastProvider>
+        );
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<Main />);
+    </script>
+</body>
+</html>
